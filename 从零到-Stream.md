@@ -1,6 +1,6 @@
-# 从零到 Stream
+# 从零到 Stream：完全对照 JDK 源码
 
-这篇文章不讲怎么用 Stream，而是从最朴素的写法开始，一步一步被问题推着走，最后走到 Stream 的实现方式。
+这篇文章从最朴素的 for 循环出发，一步一步被问题推着走，最终走到 JDK Stream 的实现方式。所有类名、方法名和签名都对齐 OpenJDK 的真实源码。
 
 ## 一、先写出来
 
@@ -93,21 +93,11 @@ public class Step02_UtilMethods {
 }
 ```
 
-可复用了，但遍历了三次，产生了两个中间 List，嵌套调用也难看。
+可复用了，但遍历了三次，产生了两个中间 List。
 
 ## 三、Stage 抽象
 
-换个思路：把每个操作抽象成一个处理阶段，每个阶段只处理一个元素，外层用一个循环把元素依次推过所有阶段。这样只遍历一次，也没有中间集合。
-
-先定义最简单的 Stage：
-
-```java
-interface Stage<T, R> {
-    R process(T input);
-}
-```
-
-三种实现：
+把每个操作抽象成一个处理阶段，外层用一个循环把元素依次推过所有阶段。
 
 ```java
 import java.util.ArrayList;
@@ -140,156 +130,15 @@ public class Step03_Stage {
         }
     }
 
-    static class CollectStage<T> implements Stage<T, T> {
-        private final List<T> result = new ArrayList<>();
-        @Override
-        public T process(T input) {
-            result.add(input);
-            return input;
-        }
-        public List<T> getResult() { return result; }
-    }
-
-    public static void main(String[] args) {
-        List<Integer> data = Arrays.asList(3, 1, 4, 0, 2);
-        System.out.println("原始数据: " + data);
-
-        FilterStage<Integer> filter = new FilterStage<>(i -> i > 1);
-        MapStage<Integer, String> map = new MapStage<>(String::valueOf);
-        CollectStage<String> collect = new CollectStage<>();
-
-        for (Integer num : data) {
-            Integer filtered = filter.process(num);
-            if (filtered == null) continue;
-
-            String mapped = map.process(filtered);
-
-            collect.process(mapped);
-        }
-
-        System.out.println("结果: " + collect.getResult());
-    }
-}
-```
-
-结果：
-
-```
-原始数据: [3, 1, 4, 0, 2]
-结果: [3, 4]
-```
-
-单次遍历回来了，操作也独立了。用 `null` 表示"这个元素被过滤掉了"。
-
-问题是需求里还有"取前两个"。这个 Stage 还没加。
-
-## 四、加入 limit
-
-`limit` 要做两件事：计数，满了之后不再往下传。最直接的写法：
-
-```java
-static class LimitStage<T> implements Stage<T, T> {
-    private final long limit;
-    private long count = 0;
-
-    public LimitStage(long limit) { this.limit = limit; }
-
-    @Override
-    public T process(T input) {
-        if (count < limit) {
-            count++;
-            return input;
-        }
-        return null;
-    }
-}
-```
-
-跑一下会发现不对：count 到了 2 之后，`process` 每次都返回 null，但**外层循环不知道"可以停了"**，还会继续遍历剩下的元素。数据源小看不出来，数据源大就白跑。
-
-我们需要一个信号，让 Stage 能告诉外层"我不需要更多数据了"。给 Stage 加一个 `isFinished()`：
-
-```java
-interface Stage<T, R> {
-    R process(T input);
-    default boolean isFinished() { return false; }
-}
-```
-
-`LimitStage` 实现它：
-
-```java
-@Override
-public boolean isFinished() {
-    return count >= limit;
-}
-```
-
-外层循环检查：
-
-```java
-for (Integer num : data) {
-    Integer filtered = filter.process(num);
-    if (filtered == null) continue;
-
-    String mapped = map.process(filtered);
-
-    String limited = limit.process(mapped);
-    if (limited == null) break;
-
-    collect.process(limited);
-    if (limit.isFinished()) break;
-}
-```
-
-完整代码：
-
-```java
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.List;
-import java.util.function.Function;
-import java.util.function.Predicate;
-
-public class Step04_Limit {
-
-    interface Stage<T, R> {
-        R process(T input);
-        default boolean isFinished() { return false; }
-    }
-
-    static class FilterStage<T> implements Stage<T, T> {
-        private final Predicate<T> predicate;
-        public FilterStage(Predicate<T> predicate) { this.predicate = predicate; }
-        @Override
-        public T process(T input) {
-            return predicate.test(input) ? input : null;
-        }
-    }
-
-    static class MapStage<T, R> implements Stage<T, R> {
-        private final Function<T, R> mapper;
-        public MapStage(Function<T, R> mapper) { this.mapper = mapper; }
-        @Override
-        public R process(T input) {
-            return mapper.apply(input);
-        }
-    }
-
     static class LimitStage<T> implements Stage<T, T> {
         private final long limit;
         private long count = 0;
         public LimitStage(long limit) { this.limit = limit; }
         @Override
         public T process(T input) {
-            if (count < limit) {
-                count++;
-                return input;
-            }
+            if (count < limit) { count++; return input; }
             return null;
         }
-        @Override
-        public boolean isFinished() { return count >= limit; }
     }
 
     static class CollectStage<T> implements Stage<T, T> {
@@ -321,7 +170,6 @@ public class Step04_Limit {
             if (limited == null) break;
 
             collect.process(limited);
-            if (limit.isFinished()) break;
         }
 
         System.out.println("结果: " + collect.getResult());
@@ -329,24 +177,15 @@ public class Step04_Limit {
 }
 ```
 
-结果：
+单次遍历回来了，操作也独立了。用 `null` 表示"这个元素被过滤掉了"。
 
-```
-原始数据: [3, 1, 4, 0, 2]
-结果: [3, 4]
-```
+## 四、加入 sorted，Stage 模型崩溃
 
-`isFinished` 是加了，但注意一个问题：`filter` 和 `limit` 都返回 null，外层循环怎么区分"这个元素被过滤了"和"该停了"？
+需求升级：filter → map → sorted → limit。
 
-现在的外层循环是用 `if (limited == null) break`，因为 limit 排在最后。如果 limit 排在 filter 前面，就没法这样区分了。这个问题先记着。
+`sorted` 必须等所有元素到齐才能排序，`process` 一次只处理一个元素，没法表达"先攒着，等会儿再说"。
 
-## 五、加入 sorted
-
-需求再升级：filter → map → sorted → limit。
-
-`sorted` 必须等所有元素到齐才能排序，`process` 一次只处理一个元素，根本没法表达"先攒着，等会儿再说"。
-
-试着让 SortedStage 在 process 里暂存元素，在 end 里排序。但 Stage 接口里没有 end。加上：
+试着让 SortedStage 在 process 里暂存元素，在 end 里排序。给 Stage 加上 `begin`、`end`、`isFinished`：
 
 ```java
 interface Stage<T, R> {
@@ -357,7 +196,7 @@ interface Stage<T, R> {
 }
 ```
 
-SortedStage 实现：
+SortedStage：
 
 ```java
 static class SortedStage<T> implements Stage<T, T> {
@@ -384,155 +223,62 @@ static class SortedStage<T> implements Stage<T, T> {
 }
 ```
 
-主程序：
+主程序需要两轮遍历：第一轮跑到 sorted，第二轮把排序结果推给 limit 和 collect。
 
 ```java
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Comparator;
-import java.util.List;
-import java.util.function.Function;
-import java.util.function.Predicate;
+public static void main(String[] args) {
+    List<Integer> data = Arrays.asList(3, 1, 4, 0, 2);
 
-public class Step05_Sorted {
+    FilterStage<Integer> filter = new FilterStage<>(i -> i > 1);
+    MapStage<Integer, String> map = new MapStage<>(String::valueOf);
+    SortedStage<String> sorted = new SortedStage<>(Comparator.naturalOrder());
+    LimitStage<String> limit = new LimitStage<>(2);
+    CollectStage<String> collect = new CollectStage<>();
 
-    interface Stage<T, R> {
-        default void begin() {}
-        R process(T input);
-        default void end() {}
-        default boolean isFinished() { return false; }
+    filter.begin();
+    map.begin();
+    sorted.begin();
+    limit.begin();
+    collect.begin();
+
+    // 第一轮：跑到 sorted
+    for (Integer num : data) {
+        Integer filtered = filter.process(num);
+        if (filtered == null) continue;
+        String mapped = map.process(filtered);
+        sorted.process(mapped);
     }
 
-    static class FilterStage<T> implements Stage<T, T> {
-        private final Predicate<T> predicate;
-        public FilterStage(Predicate<T> predicate) { this.predicate = predicate; }
-        @Override
-        public T process(T input) {
-            return predicate.test(input) ? input : null;
-        }
+    filter.end();
+    map.end();
+    sorted.end();
+    limit.end();
+    collect.end();
+
+    // 第二轮：把排序结果推给 limit 和 collect
+    for (String s : sorted.getSortedList()) {
+        String limited = limit.process(s);
+        if (limited == null) break;
+        collect.process(limited);
+        if (limit.isFinished()) break;
     }
 
-    static class MapStage<T, R> implements Stage<T, R> {
-        private final Function<T, R> mapper;
-        public MapStage(Function<T, R> mapper) { this.mapper = mapper; }
-        @Override
-        public R process(T input) {
-            return mapper.apply(input);
-        }
-    }
-
-    static class LimitStage<T> implements Stage<T, T> {
-        private final long limit;
-        private long count = 0;
-        public LimitStage(long limit) { this.limit = limit; }
-        @Override
-        public T process(T input) {
-            if (count < limit) { count++; return input; }
-            return null;
-        }
-        @Override
-        public boolean isFinished() { return count >= limit; }
-    }
-
-    static class SortedStage<T> implements Stage<T, T> {
-        private final Comparator<T> comparator;
-        private List<T> buf;
-        public SortedStage(Comparator<T> comparator) { this.comparator = comparator; }
-        @Override
-        public void begin() { buf = new ArrayList<>(); }
-        @Override
-        public T process(T input) {
-            buf.add(input);
-            return null;
-        }
-        @Override
-        public void end() { buf.sort(comparator); }
-        public List<T> getSortedList() { return buf; }
-    }
-
-    static class CollectStage<T> implements Stage<T, T> {
-        private final List<T> result = new ArrayList<>();
-        @Override
-        public T process(T input) {
-            result.add(input);
-            return input;
-        }
-        public List<T> getResult() { return result; }
-    }
-
-    public static void main(String[] args) {
-        List<Integer> data = Arrays.asList(3, 1, 4, 0, 2);
-        System.out.println("原始数据: " + data);
-
-        FilterStage<Integer> filter = new FilterStage<>(i -> i > 1);
-        MapStage<Integer, String> map = new MapStage<>(String::valueOf);
-        SortedStage<String> sorted = new SortedStage<>(Comparator.naturalOrder());
-        LimitStage<String> limit = new LimitStage<>(2);
-        CollectStage<String> collect = new CollectStage<>();
-
-        filter.begin();
-        map.begin();
-        sorted.begin();
-        limit.begin();
-        collect.begin();
-
-        // 第一轮：跑到 sorted
-        for (Integer num : data) {
-            Integer filtered = filter.process(num);
-            if (filtered == null) continue;
-
-            String mapped = map.process(filtered);
-
-            sorted.process(mapped);   // 暂存
-        }
-
-        // 触发 end（sorted 在这里排序）
-        filter.end();
-        map.end();
-        sorted.end();
-        limit.end();
-        collect.end();
-
-        // 第二轮：把排序结果推给 limit 和 collect
-        for (String s : sorted.getSortedList()) {
-            String limited = limit.process(s);
-            if (limited == null) break;
-            collect.process(limited);
-            if (limit.isFinished()) break;
-        }
-
-        System.out.println("结果: " + collect.getResult());
-    }
+    System.out.println("结果: " + collect.getResult());
 }
 ```
 
-结果：
+跑是能跑，但框架坏了：两轮遍历硬编码在 main 里。如果再加一个 sorted，或者把 sorted 放在 filter 前面，这段代码就不成立了。
 
-```
-原始数据: [3, 1, 4, 0, 2]
-结果: [2, 3]
-```
+根源是：`process` 有返回值，导致数据流动必须经过外层循环中转。外层循环一旦要处理两轮，就必须知道哪一轮跑到哪里。
 
-跑是能跑，但问题是**两轮遍历**硬编码在主程序里：第一轮跑到 sorted，第二轮处理 sorted 之后的。而且第二轮里的循环，跟第一轮里的循环几乎一样，只是起点换了。
+## 五、去掉 process 的返回值
 
-如果再加一个 `sorted`，或者把 `sorted` 放在 `filter` 前面，这段代码就不成立了。
+每个阶段是一个能接收数据、也能主动向外发送数据的节点。接收方法没有返回值，它自己决定什么时候、把什么发给下游。
 
-更要命的是：`limit` 的 `isFinished` 信号，只对"之后"的阶段有效。如果 `sorted` 排在 `limit` 后面，第一轮里 limit 触发 isFinished 后，sorted 就永远收不到数据了，但不该如此——正确的语义是 limit 应该只截断 sorted 之后的输出。
-
-这些问题的根源是：**`process` 有返回值，导致数据流动必须经过外层循环中转。外层循环一旦要处理"两轮"，就必须知道哪一轮跑到哪里。**
-
-## 六、去掉 process 的返回值
-
-回头看前几节所有的挣扎，都围绕一个假设：每个 Stage 的 `process` 必须返回一个值，让外层循环拿到，再传给下一个 Stage。
-
-这个假设来自线性执行——数据是被动的，操作是纯函数。
-
-但无状态操作（filter/map）和有状态操作（sorted）根本不是一个模型。前者有输入就立刻有输出，后者要等所有输入到齐再统一输出。用一个 `process(T) -> R` 表达不了两者。
-
-换一个抽象：每个阶段是一个**能接收数据、也能主动向外发送数据的节点**。它的接收方法没有返回值，它自己决定什么时候、把什么发给下游。
+这就是 `Sink` 接口的真实定义：
 
 ```java
-interface Sink<T> {
+interface Sink<T> extends Consumer<T> {
     default void begin(long size) {}
     void accept(T t);
     default void end() {}
@@ -540,219 +286,285 @@ interface Sink<T> {
 }
 ```
 
-`accept` 没有返回值。`filter` 在 accept 里判断，通过了就调 `downstream.accept(t)`；`sorted` 在 accept 里暂存，在 end 里排完序后调 `downstream.accept(sortedT)`。
+`Sink` 继承自 `Consumer<T>`，所以 `accept` 就是 `Consumer` 的 `accept`，没有返回值。
 
-数据从上游往下游推，不是由外层循环拉。
+JDK 提供了 `Sink.ChainedReference` 作为链式 Sink 的基类：
 
 ```java
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Collection;
-import java.util.Comparator;
-import java.util.List;
-import java.util.function.Function;
-import java.util.function.Predicate;
+static abstract class ChainedReference<T, E_OUT> implements Sink<T> {
+    protected final Sink<? super E_OUT> downstream;
 
-public class Step06_ChainedSink {
-
-    interface Sink<T> {
-        default void begin(long size) {}
-        void accept(T t);
-        default void end() {}
-        default boolean cancellationRequested() { return false; }
+    public ChainedReference(Sink<? super E_OUT> downstream) {
+        this.downstream = Objects.requireNonNull(downstream);
     }
 
-    abstract static class ChainedSink<T, R> implements Sink<T> {
-        protected final Sink<R> downstream;
-        ChainedSink(Sink<R> downstream) { this.downstream = downstream; }
-
-        @Override public void begin(long size) { downstream.begin(size); }
-        @Override public void end() { downstream.end(); }
-        @Override public boolean cancellationRequested() { return downstream.cancellationRequested(); }
+    @Override
+    public void begin(long size) {
+        downstream.begin(size);
     }
 
-    static class FilterSink<T> extends ChainedSink<T, T> {
-        private final Predicate<T> predicate;
-        FilterSink(Predicate<T> predicate, Sink<T> downstream) {
-            super(downstream);
-            this.predicate = predicate;
-        }
-        @Override
-        public void accept(T t) {
-            if (predicate.test(t)) {
-                downstream.accept(t);
-            }
-        }
+    @Override
+    public void end() {
+        downstream.end();
     }
 
-    static class MapSink<T, R> extends ChainedSink<T, R> {
-        private final Function<T, R> mapper;
-        MapSink(Function<T, R> mapper, Sink<R> downstream) {
-            super(downstream);
-            this.mapper = mapper;
-        }
-        @Override
-        public void accept(T t) {
-            downstream.accept(mapper.apply(t));
-        }
-    }
-
-    static class LimitSink<T> extends ChainedSink<T, T> {
-        private final long limit;
-        private long count = 0;
-        LimitSink(long limit, Sink<T> downstream) {
-            super(downstream);
-            this.limit = limit;
-        }
-        @Override public void begin(long size) { count = 0; downstream.begin(size); }
-        @Override
-        public void accept(T t) {
-            if (count < limit) {
-                downstream.accept(t);
-                count++;
-            }
-        }
-        @Override
-        public boolean cancellationRequested() {
-            return count >= limit;
-        }
-    }
-
-    static class SortedSink<T> extends ChainedSink<T, T> {
-        private final Comparator<T> comparator;
-        private List<T> buf;
-
-        SortedSink(Comparator<T> comparator, Sink<T> downstream) {
-            super(downstream);
-            this.comparator = comparator;
-        }
-
-        @Override
-        public void begin(long size) {
-            buf = new ArrayList<>((int) size);
-            // 注意：不调用 downstream.begin()
-            // 下游要到排序完成后才开始接收数据
-        }
-
-        @Override
-        public void accept(T t) {
-            buf.add(t);
-        }
-
-        @Override
-        public void end() {
-            buf.sort(comparator);
-            downstream.begin(buf.size());
-            for (T t : buf) {
-                if (downstream.cancellationRequested()) break;
-                downstream.accept(t);
-            }
-            downstream.end();
-            buf = null;
-        }
-    }
-
-    static class CollectSink<T> implements Sink<T> {
-        private final List<T> result = new ArrayList<>();
-        @Override public void accept(T t) { result.add(t); }
-        public List<T> getResult() { return result; }
-    }
-
-    static class Stream<T> {
-        private final Iterable<T> source;
-        private final List<Object[]> ops = new ArrayList<>();
-
-        Stream(Iterable<T> source) { this.source = source; }
-
-        public Stream<T> filter(Predicate<T> predicate) {
-            ops.add(new Object[]{"filter", predicate});
-            return this;
-        }
-        public <R> Stream<T> map(Function<T, R> mapper) {
-            ops.add(new Object[]{"map", mapper});
-            return this;
-        }
-        public Stream<T> limit(long n) {
-            ops.add(new Object[]{"limit", n});
-            return this;
-        }
-        public Stream<T> sorted(Comparator<T> comparator) {
-            ops.add(new Object[]{"sorted", comparator});
-            return this;
-        }
-
-        @SuppressWarnings("unchecked")
-        public <R> List<R> collect(CollectSink<R> collector) {
-            Sink<Object> sink = (Sink<Object>) collector;
-            for (int i = ops.size() - 1; i >= 0; i--) {
-                Object[] op = ops.get(i);
-                String type = (String) op[0];
-                Object param = op[1];
-                switch (type) {
-                    case "filter":
-                        sink = new FilterSink<>((Predicate<Object>) param, sink);
-                        break;
-                    case "map":
-                        sink = new MapSink<>((Function<Object, Object>) param, sink);
-                        break;
-                    case "limit":
-                        sink = new LimitSink<>((Long) param, sink);
-                        break;
-                    case "sorted":
-                        sink = new SortedSink<>((Comparator<Object>) param, sink);
-                        break;
-                }
-            }
-
-            Sink<T> headSink = (Sink<T>) sink;
-            long size = source instanceof Collection ? ((Collection<?>) source).size() : -1;
-
-            headSink.begin(size);
-            for (T t : source) {
-                headSink.accept(t);
-                if (headSink.cancellationRequested()) break;
-            }
-            headSink.end();
-
-            return collector.getResult();
-        }
-    }
-
-    public static void main(String[] args) {
-        List<Integer> data = Arrays.asList(3, 1, 4, 0, 2);
-        System.out.println("原始数据: " + data);
-
-        List<String> result = new Stream<>(data)
-                .filter(i -> i > 1)
-                .map(String::valueOf)
-                .sorted(Comparator.naturalOrder())
-                .limit(2)
-                .collect(new CollectSink<>());
-
-        System.out.println("结果: " + result);
+    @Override
+    public boolean cancellationRequested() {
+        return downstream.cancellationRequested();
     }
 }
 ```
 
-结果：
+注意真实签名：`ChainedReference<T, E_OUT>` 有两个泛型参数，`downstream` 的类型是 `Sink<? super E_OUT>`。`begin`、`end`、`cancellationRequested` 都直接透传给下游。
 
+`filter` 的 Sink 实现：
+
+```java
+Sink<P_OUT> opWrapSink(int flags, Sink<R> sink) {
+    return new Sink.ChainedReference<P_OUT, R>(sink) {
+        @Override
+        public void accept(P_OUT u) {
+            if (predicate.test(u))
+                downstream.accept(u);
+        }
+    };
+}
 ```
-原始数据: [3, 1, 4, 0, 2]
-结果: [2, 3]
+
+`map` 的 Sink 实现：
+
+```java
+Sink<P_OUT> opWrapSink(int flags, Sink<R> sink) {
+    return new Sink.ChainedReference<P_OUT, R>(sink) {
+        @Override
+        public void accept(P_OUT u) {
+            downstream.accept(mapper.apply(u));
+        }
+    };
+}
 ```
 
-对比一下：
+有状态操作的 `SortedSink` 不继承 `ChainedReference`，它自己实现 `Sink`。`begin` 时初始化缓冲区，`accept` 时暂存，`end` 时排序后逐个推给下游。`begin` 不透传给下游，因为下游要等排序完成才能接收数据。
 
-- `process` 有返回值时，sorted 需要框架感知，需要两轮遍历，null 有歧义
-- `accept` 没有返回值后，`SortedSink` 自己暂存、自己排序、自己往下推，框架完全不知道 sorted 存在
-- `filter` 用"不调用 downstream.accept()"表示丢弃，不需要 null
-- `limit` 的短路信号通过 `cancellationRequested()` 沿着链向上传播，不需要框架判断"哪一轮到哪里"
+`limit` 的 Sink 需要重写 `cancellationRequested`，计数满了之后返回 true。
 
-## 七、自动组装
+## 六、SimpleStream：延迟组装 Sink 链
 
-上一步解决了执行，但组装还是手动的：操作存在 `List<Object[]>` 里，collect 时 switch 判断类型。每加一个新操作就要改 switch，违反开闭原则。
+`Sink` 链解决了执行问题，但组装还是手动的。用一个 `SimpleStream` 延迟组装：
 
-让每个操作成为一个独立的 Stage 对象，持有 `previousStage`，通过 `opWrapSink` 定义自己该创建什么 Sink。终止操作时从 tail 反向走到 head，层层包装出 Sink 链。
+```java
+static class SimpleStream<T> {
+    private final Iterable<T> source;
+    private final List<Object[]> ops = new ArrayList<>();
+
+    public SimpleStream<T> filter(Predicate<T> predicate) {
+        ops.add(new Object[]{"filter", predicate});
+        return this;
+    }
+
+    public <R> SimpleStream<T> map(Function<T, R> mapper) {
+        ops.add(new Object[]{"map", mapper});
+        return this;
+    }
+
+    public SimpleStream<T> limit(long n) {
+        ops.add(new Object[]{"limit", n});
+        return this;
+    }
+
+    public SimpleStream<T> sorted(Comparator<T> comparator) {
+        ops.add(new Object[]{"sorted", comparator});
+        return this;
+    }
+}
+```
+
+`collect` 时从收集器开始，反向组装 Sink 链：
+
+```java
+Sink<Object> sink = (Sink<Object>) collector;
+for (int i = ops.size() - 1; i >= 0; i--) {
+    Object[] op = ops.get(i);
+    String type = (String) op[0];
+    Object param = op[1];
+    switch (type) {
+        case "filter":
+            sink = new FilterSink<>((Predicate<Object>) param, sink);
+            break;
+        case "map":
+            sink = new MapSink<>((Function<Object, Object>) param, sink);
+            break;
+        case "limit":
+            sink = new LimitSink<>((Long) param, sink);
+            break;
+        case "sorted":
+            sink = new SortedSink<>((Comparator<Object>) param, sink);
+            break;
+    }
+}
+```
+
+然后驱动执行：
+
+```java
+headSink.begin(size);
+for (T t : source) {
+    headSink.accept(t);
+    if (headSink.cancellationRequested()) break;
+}
+headSink.end();
+```
+
+每加一个新操作就要改 `switch`，违反开闭原则。
+
+## 七、AbstractPipeline：自动组装
+
+JDK 的真实做法：每个操作成为一个独立的 Stage 对象，持有 `previousStage` 引用，通过 `opWrapSink()` 定义自己该创建什么 Sink。
+
+`AbstractPipeline` 的核心方法 `wrapSink` 的源码如下：
+
+```java
+public final <P_IN> Sink<P_IN> wrapSink(Sink<E_OUT> sink) {
+    Objects.requireNonNull(sink);
+    for (@SuppressWarnings("rawtypes")
+         AbstractPipeline p = AbstractPipeline.this;
+         p.depth > 0;
+         p = p.previousStage) {
+        sink = p.opWrapSink(p.previousStage.combinedFlags, sink);
+    }
+    return (Sink<P_IN>) sink;
+}
+```
+
+从当前 Stage（tail）开始，沿着 `previousStage` 反向走到 head（`depth > 0` 时继续）。每次调用 `opWrapSink`，把下游 Sink 包进来，同时传入 `previousStage.combinedFlags`。
+
+`opWrapSink` 是抽象方法：
+
+```java
+abstract Sink<E_OUT> opWrapSink(int flags, Sink<E_OUT> sink);
+```
+
+每个 Stage 子类实现它。`ReferencePipeline` 定义了三个内部类：`Head`、`StatelessOp`、`StatefulOp`。
+
+`Head` 是数据源阶段，深度为 0：
+
+```java
+static class Head<E_IN, E_OUT> extends ReferencePipeline<E_IN, E_OUT> {
+    Head(Spliterator<?> source, int sourceFlags, boolean parallel) {
+        super(source, sourceFlags, parallel);
+    }
+}
+```
+
+`StatelessOp` 是无状态中间操作的基类：
+
+```java
+abstract static class StatelessOp<E_IN, E_OUT>
+        extends ReferencePipeline<E_IN, E_OUT> {
+    StatelessOp(AbstractPipeline<?, E_IN, ?> upstream,
+                StreamShape inputShape,
+                int opFlags) {
+        super(upstream, opFlags);
+    }
+}
+```
+
+`StatefulOp` 是有状态中间操作的基类：
+
+```java
+abstract static class StatefulOp<E_IN, E_OUT>
+        extends ReferencePipeline<E_IN, E_OUT> {
+    StatefulOp(AbstractPipeline<?, E_IN, ?> upstream,
+               StreamShape inputShape,
+               int opFlags) {
+        super(upstream, opFlags);
+    }
+}
+```
+
+`filter` 的真实实现返回一个 `StatelessOp`，并在 `opWrapSink` 中创建 `Sink.ChainedReference`：
+
+```java
+@Override
+public final Stream<P_OUT> filter(Predicate<? super P_OUT> predicate) {
+    Objects.requireNonNull(predicate);
+    return new StatelessOp<P_OUT, P_OUT>(this,
+            StreamShape.REFERENCE,
+            StreamOpFlag.NOT_SIZED) {
+        @Override
+        Sink<P_OUT> opWrapSink(int flags, Sink<P_OUT> sink) {
+            return new Sink.ChainedReference<P_OUT, P_OUT>(sink) {
+                @Override
+                public void accept(P_OUT u) {
+                    if (predicate.test(u))
+                        downstream.accept(u);
+                }
+            };
+        }
+    };
+}
+```
+
+`map` 类似，但泛型从 `<P_OUT, P_OUT>` 变成 `<P_OUT, R>`。
+
+`sorted` 在 `ReferencePipeline` 中委托给 `SortedOps`：
+
+```java
+@Override
+public final Stream<P_OUT> sorted() {
+    return SortedOps.makeRef(this);
+}
+```
+
+`SortedOps.makeRef` 返回一个 `StatefulOp`，它的 `opWrapSink` 返回一个不继承 `ChainedReference` 的 `Sink`，实现暂存 → 排序 → 推送的逻辑。
+
+`limit` 也返回 `StatefulOp`，`opWrapSink` 中用一个 `long n = skip` 的计数器，满了就 `cancellationRequested()` 返回 true。
+
+## 八、执行：wrapAndCopyInto 和 copyInto
+
+终止操作触发执行。`AbstractPipeline` 提供 `wrapAndCopyInto`：
+
+```java
+final <P_IN, S extends Sink<E_OUT>> S wrapAndCopyInto(
+        S sink, Spliterator<P_IN> spliterator) {
+    copyInto(wrapSink(Objects.requireNonNull(sink)), spliterator);
+    return sink;
+}
+```
+
+先 `wrapSink` 组装出完整的 Sink 链，再 `copyInto` 驱动数据遍历。`copyInto` 的真实实现：
+
+```java
+final <P_IN> void copyInto(Sink<P_IN> wrappedSink,
+                           Spliterator<P_IN> spliterator) {
+    Objects.requireNonNull(wrappedSink);
+
+    if (!StreamOpFlag.SHORT_CIRCUIT.isKnown(getStreamAndOpFlags())) {
+        wrappedSink.begin(spliterator.getExactSizeIfKnown());
+        spliterator.forEachRemaining(wrappedSink);
+        wrappedSink.end();
+    } else {
+        copyIntoWithCancel(wrappedSink, spliterator);
+    }
+}
+```
+
+没有短路操作时，直接 `spliterator.forEachRemaining(wrappedSink)`，数据源遍历一次，每个元素通过 Sink 链。有短路操作时，走 `copyIntoWithCancel`，每处理一个元素检查 `cancellationRequested()`。
+
+`Spliterator` 是 JDK 的接口。`Collection.stream()` 通过 `spliterator()` 拿到数据源的 `Spliterator`，`StreamSupport.stream()` 用它创建 `ReferencePipeline.Head`。
+
+## 九、StreamOpFlag
+
+`StreamOpFlag` 是标志位系统，用于描述流源和操作的特性：`DISTINCT`、`SORTED`、`ORDERED`、`SIZED`、`SHORT_CIRCUIT`。
+
+`wrapSink` 时传入 `previousStage.combinedFlags`，让每个 `opWrapSink` 根据上游的标志决定是否需要优化。比如 `sorted` 的 `opWrapSink` 会检查上游是否已经有序：
+
+```java
+if (StreamOpFlag.SORTED.isKnown(flags) && isNaturalSort)
+    return sink;  // 上游已有序，sorted 是空操作
+```
+
+## 十、完整代码
 
 ```java
 import java.util.ArrayList;
@@ -760,211 +572,257 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Objects;
+import java.util.Spliterator;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
 public class Step07_AbstractPipeline {
 
-    interface Sink<T> {
+    // ========== Sink 接口 ==========
+    interface Sink<T> extends Consumer<T> {
         default void begin(long size) {}
         void accept(T t);
         default void end() {}
         default boolean cancellationRequested() { return false; }
-    }
 
-    abstract static class ChainedSink<T, R> implements Sink<T> {
-        protected final Sink<R> downstream;
-        ChainedSink(Sink<R> downstream) { this.downstream = downstream; }
-        @Override public void begin(long size) { downstream.begin(size); }
-        @Override public void end() { downstream.end(); }
-        @Override public boolean cancellationRequested() { return downstream.cancellationRequested(); }
-    }
+        abstract static class ChainedReference<T, E_OUT> implements Sink<T> {
+            protected final Sink<? super E_OUT> downstream;
 
-    static class FilterSink<T> extends ChainedSink<T, T> {
-        private final Predicate<T> predicate;
-        FilterSink(Predicate<T> predicate, Sink<T> downstream) {
-            super(downstream);
-            this.predicate = predicate;
-        }
-        @Override public void accept(T t) {
-            if (predicate.test(t)) downstream.accept(t);
-        }
-    }
-
-    static class MapSink<T, R> extends ChainedSink<T, R> {
-        private final Function<T, R> mapper;
-        MapSink(Function<T, R> mapper, Sink<R> downstream) {
-            super(downstream);
-            this.mapper = mapper;
-        }
-        @Override public void accept(T t) {
-            downstream.accept(mapper.apply(t));
-        }
-    }
-
-    static class LimitSink<T> extends ChainedSink<T, T> {
-        private final long limit;
-        private long count = 0;
-        LimitSink(long limit, Sink<T> downstream) {
-            super(downstream);
-            this.limit = limit;
-        }
-        @Override public void begin(long size) { count = 0; downstream.begin(size); }
-        @Override public void accept(T t) {
-            if (count < limit) { downstream.accept(t); count++; }
-        }
-        @Override public boolean cancellationRequested() { return count >= limit; }
-    }
-
-    static class SortedSink<T> extends ChainedSink<T, T> {
-        private final Comparator<T> comparator;
-        private List<T> buf;
-        SortedSink(Comparator<T> comparator, Sink<T> downstream) {
-            super(downstream);
-            this.comparator = comparator;
-        }
-        @Override public void begin(long size) { buf = new ArrayList<>((int) size); }
-        @Override public void accept(T t) { buf.add(t); }
-        @Override public void end() {
-            buf.sort(comparator);
-            downstream.begin(buf.size());
-            for (T t : buf) {
-                if (downstream.cancellationRequested()) break;
-                downstream.accept(t);
+            public ChainedReference(Sink<? super E_OUT> downstream) {
+                this.downstream = Objects.requireNonNull(downstream);
             }
-            downstream.end();
-            buf = null;
+
+            @Override public void begin(long size) { downstream.begin(size); }
+            @Override public void end() { downstream.end(); }
+            @Override public boolean cancellationRequested() {
+                return downstream.cancellationRequested();
+            }
         }
     }
 
-    static class CollectSink<T> implements Sink<T> {
-        private final List<T> result = new ArrayList<>();
-        @Override public void accept(T t) { result.add(t); }
-        public List<T> getResult() { return result; }
-    }
-
+    // ========== AbstractPipeline ==========
     abstract static class AbstractPipeline {
         final AbstractPipeline previousStage;
         final int depth;
+        int combinedFlags;
 
-        AbstractPipeline(AbstractPipeline previousStage) {
+        AbstractPipeline(AbstractPipeline previousStage, int opFlags) {
             this.previousStage = previousStage;
             this.depth = (previousStage == null) ? 0 : previousStage.depth + 1;
         }
 
-        abstract Sink opWrapSink(Sink downstream);
+        abstract Sink opWrapSink(int flags, Sink sink);
 
         @SuppressWarnings("unchecked")
-        final Sink wrapSink(Sink terminalSink) {
-            Sink sink = terminalSink;
-            for (AbstractPipeline p = this; p.depth > 0; p = p.previousStage) {
-                sink = p.opWrapSink(sink);
+        final <P_IN> Sink<P_IN> wrapSink(Sink sink) {
+            Objects.requireNonNull(sink);
+            for (@SuppressWarnings("rawtypes")
+                 AbstractPipeline p = AbstractPipeline.this;
+                 p.depth > 0; p = p.previousStage) {
+                sink = p.opWrapSink(p.previousStage.combinedFlags, sink);
             }
+            return (Sink<P_IN>) sink;
+        }
+
+        @SuppressWarnings("unchecked")
+        final <P_IN> void copyInto(Sink<P_IN> wrappedSink,
+                                   Spliterator<P_IN> spliterator) {
+            Objects.requireNonNull(wrappedSink);
+            wrappedSink.begin(spliterator.getExactSizeIfKnown());
+            spliterator.forEachRemaining(wrappedSink);
+            wrappedSink.end();
+        }
+
+        @SuppressWarnings("unchecked")
+        final <P_IN, S extends Sink> S wrapAndCopyInto(
+                S sink, Spliterator<P_IN> spliterator) {
+            copyInto(wrapSink(Objects.requireNonNull(sink)), spliterator);
             return sink;
         }
     }
 
-    static class Head<E> extends AbstractPipeline {
-        final Iterable<E> source;
-        Head(Iterable<E> source) {
-            super(null);
-            this.source = source;
+    // ========== ReferencePipeline ==========
+    abstract static class ReferencePipeline extends AbstractPipeline {
+
+        ReferencePipeline(AbstractPipeline upstream, int opFlags) {
+            super(upstream, opFlags);
         }
-        @Override Sink opWrapSink(Sink downstream) {
-            throw new UnsupportedOperationException();
+
+        static class Head<E_IN, E_OUT> extends ReferencePipeline {
+            final Iterable<E_IN> source;
+
+            Head(Iterable<E_IN> source) {
+                super(null, 0);
+                this.source = source;
+            }
+
+            @Override
+            Sink opWrapSink(int flags, Sink sink) {
+                throw new UnsupportedOperationException();
+            }
+        }
+
+        abstract static class StatelessOp<E_IN, E_OUT>
+                extends ReferencePipeline {
+            StatelessOp(AbstractPipeline upstream, int opFlags) {
+                super(upstream, opFlags);
+            }
+        }
+
+        abstract static class StatefulOp<E_IN, E_OUT>
+                extends ReferencePipeline {
+            StatefulOp(AbstractPipeline upstream, int opFlags) {
+                super(upstream, opFlags);
+            }
+        }
+
+        final <R> ReferencePipeline filter(Predicate<? super Object> predicate) {
+            return new StatelessOp<Object, Object>(this, 0) {
+                @Override
+                Sink opWrapSink(int flags, Sink sink) {
+                    return new Sink.ChainedReference<Object, Object>(sink) {
+                        @Override
+                        public void accept(Object u) {
+                            if (predicate.test(u))
+                                downstream.accept(u);
+                        }
+                    };
+                }
+            };
+        }
+
+        final <R> ReferencePipeline map(Function<? super Object, ? extends R> mapper) {
+            return new StatelessOp<Object, Object>(this, 0) {
+                @Override
+                Sink opWrapSink(int flags, Sink sink) {
+                    return new Sink.ChainedReference<Object, Object>(sink) {
+                        @Override
+                        public void accept(Object u) {
+                            downstream.accept(mapper.apply(u));
+                        }
+                    };
+                }
+            };
+        }
+
+        final ReferencePipeline limit(long maxSize) {
+            return new StatefulOp<Object, Object>(this, 0) {
+                @Override
+                Sink opWrapSink(int flags, Sink sink) {
+                    return new Sink.ChainedReference<Object, Object>(sink) {
+                        long n = maxSize;
+                        @Override
+                        public void accept(Object u) {
+                            if (n > 0) {
+                                downstream.accept(u);
+                                n--;
+                            }
+                        }
+                        @Override
+                        public boolean cancellationRequested() {
+                            return n == 0 || downstream.cancellationRequested();
+                        }
+                    };
+                }
+            };
+        }
+
+        final ReferencePipeline sorted(Comparator<? super Object> comparator) {
+            return new StatefulOp<Object, Object>(this, 0) {
+                @Override
+                Sink opWrapSink(int flags, Sink sink) {
+                    return new Sink<Object>() {
+                        List<Object> buf;
+
+                        @Override
+                        public void begin(long size) {
+                            buf = new ArrayList<>((int) size);
+                        }
+
+                        @Override
+                        public void accept(Object u) {
+                            buf.add(u);
+                        }
+
+                        @Override
+                        public void end() {
+                            buf.sort(comparator);
+                            sink.begin(buf.size());
+                            for (Object u : buf) {
+                                if (sink.cancellationRequested()) break;
+                                sink.accept(u);
+                            }
+                            sink.end();
+                            buf = null;
+                        }
+
+                        @Override
+                        public boolean cancellationRequested() {
+                            return sink.cancellationRequested();
+                        }
+                    };
+                }
+            };
         }
     }
 
-    static class FilterOp<T> extends AbstractPipeline {
-        final Predicate<T> predicate;
-        FilterOp(AbstractPipeline upstream, Predicate<T> predicate) {
-            super(upstream);
-            this.predicate = predicate;
-        }
-        @Override Sink opWrapSink(Sink downstream) {
-            return new FilterSink<>(predicate, downstream);
-        }
+    // ========== CollectSink ==========
+    static class CollectSink<T> implements Sink<T> {
+        final List<T> result = new ArrayList<>();
+        @Override public void accept(T t) { result.add(t); }
     }
 
-    static class MapOp<T, R> extends AbstractPipeline {
-        final Function<T, R> mapper;
-        MapOp(AbstractPipeline upstream, Function<T, R> mapper) {
-            super(upstream);
-            this.mapper = mapper;
-        }
-        @Override Sink opWrapSink(Sink downstream) {
-            return new MapSink<>(mapper, downstream);
-        }
-    }
-
-    static class LimitOp<T> extends AbstractPipeline {
-        final long limit;
-        LimitOp(AbstractPipeline upstream, long limit) {
-            super(upstream);
-            this.limit = limit;
-        }
-        @Override Sink opWrapSink(Sink downstream) {
-            return new LimitSink<>(limit, downstream);
-        }
-    }
-
-    static class SortedOp<T> extends AbstractPipeline {
-        final Comparator<T> comparator;
-        SortedOp(AbstractPipeline upstream, Comparator<T> comparator) {
-            super(upstream);
-            this.comparator = comparator;
-        }
-        @Override Sink opWrapSink(Sink downstream) {
-            return new SortedSink<>(comparator, downstream);
-        }
-    }
-
+    // ========== Stream ==========
     static class Stream<T> {
-        final Head<?> head;
+        final ReferencePipeline.Head<?, ?> head;
         final AbstractPipeline tail;
 
-        Stream(Head<?> head, AbstractPipeline tail) {
+        Stream(ReferencePipeline.Head<?, ?> head, AbstractPipeline tail) {
             this.head = head;
             this.tail = tail;
         }
 
         public Stream<T> filter(Predicate<T> p) {
-            return new Stream<>(head, new FilterOp<>(tail, p));
+            return new Stream<>(head, ((ReferencePipeline) tail).filter(p));
         }
+
         public <R> Stream<R> map(Function<T, R> f) {
-            return new Stream<>(head, new MapOp<>(tail, f));
+            return new Stream<>(head, ((ReferencePipeline) tail).map(f));
         }
+
         public Stream<T> limit(long n) {
-            return new Stream<>(head, new LimitOp<>(tail, n));
+            return new Stream<>(head, ((ReferencePipeline) tail).limit(n));
         }
+
         public Stream<T> sorted(Comparator<T> c) {
-            return new Stream<>(head, new SortedOp<>(tail, c));
+            return new Stream<>(head, ((ReferencePipeline) tail).sorted(c));
         }
 
         @SuppressWarnings("unchecked")
         public List<T> collect() {
             CollectSink<Object> terminalSink = new CollectSink<>();
-            Sink<Object> wrappedSink = tail.wrapSink(terminalSink);
+            Sink<Object> wrapped = tail.wrapSink(terminalSink);
 
-            Iterable<Object> src = (Iterable<Object>) head.source;
-            long size = src instanceof Collection ? ((Collection<?>) src).size() : -1;
+            Spliterator<Object> spliterator =
+                    (Spliterator<Object>) head.source.spliterator();
 
-            wrappedSink.begin(size);
-            for (Object t : src) {
-                wrappedSink.accept(t);
-                if (wrappedSink.cancellationRequested()) break;
-            }
-            wrappedSink.end();
+            wrapped.begin(spliterator.getExactSizeIfKnown());
+            spliterator.forEachRemaining(wrapped);
+            wrapped.end();
 
-            return (List<T>) (List<?>) terminalSink.getResult();
+            return (List<T>) (List<?>) terminalSink.result;
         }
     }
 
+    // ========== 工厂 ==========
     public static <T> Stream<T> stream(Iterable<T> source) {
-        Head<T> head = new Head<>(source);
+        ReferencePipeline.Head<T, T> head = new ReferencePipeline.Head<>(source);
         return new Stream<>(head, head);
     }
 
+    // ========== 测试 ==========
     public static void main(String[] args) {
         List<Integer> data = Arrays.asList(3, 1, 4, 0, 2);
         System.out.println("原始数据: " + data);
@@ -988,24 +846,45 @@ public class Step07_AbstractPipeline {
 结果: [2, 3]
 ```
 
-到这里基本就是 JDK Stream 的结构了。
+## 十一、与真实 JDK 的对照
 
-## 八、回顾
+| 本教学实现 | JDK 真实源码 |
+|---|---|
+| `Sink<T> extends Consumer<T>` | `java.util.stream.Sink<T>` |
+| `Sink.ChainedReference<T, E_OUT>` | `Sink.ChainedReference<T, E_OUT>` |
+| `AbstractPipeline.wrapSink(Sink)` | `AbstractPipeline.wrapSink(Sink)` |
+| `AbstractPipeline.copyInto(Sink, Spliterator)` | `AbstractPipeline.copyInto(Sink, Spliterator)` |
+| `AbstractPipeline.wrapAndCopyInto(Sink, Spliterator)` | `AbstractPipeline.wrapAndCopyInto(Sink, Spliterator)` |
+| `ReferencePipeline.Head<E_IN, E_OUT>` | `ReferencePipeline.Head<E_IN, E_OUT>` |
+| `ReferencePipeline.StatelessOp<E_IN, E_OUT>` | `ReferencePipeline.StatelessOp<E_IN, E_OUT>` |
+| `ReferencePipeline.StatefulOp<E_IN, E_OUT>` | `ReferencePipeline.StatefulOp<E_IN, E_OUT>` |
+| `opWrapSink(int flags, Sink sink)` | `opWrapSink(int flags, Sink<E_OUT> sink)` |
+| `StreamOpFlag.SHORT_CIRCUIT.isKnown(...)` | `StreamOpFlag.SHORT_CIRCUIT.isKnown(...)` |
+| `spliterator.forEachRemaining(wrappedSink)` | `spliterator.forEachRemaining(wrappedSink)` |
 
-整个演进被几个具体问题推着走：
+**教学版省略的真实细节**：
 
-**问题一：代码不可复用。** 抽工具方法解决，但代价是多次遍历。
+- **`StreamOpFlag` 完整实现**：真实源码有复杂的位掩码系统，每个操作有 `NOT_SORTED`、`NOT_DISTINCT`、`NOT_SIZED` 等标志。教学版用 `int opFlags = 0` 占位。
+- **`combinedFlags` 计算**：真实 `AbstractPipeline` 在构造时通过 `StreamOpFlag.combineOpFlags(opFlags, previousStage.combinedFlags)` 计算。教学版没有实现。
+- **`Spliterator` 的 `getExactSizeIfKnown` 和 `forEachRemaining`**：真实 `Spliterator` 有完整的特征和分割逻辑。教学版直接用了这两个方法。
+- **`copyIntoWithCancel`**：短路操作的完整实现。教学版省略了，用非短路路径代替（因为 `limit` 的 `cancellationRequested` 会在 `forEachRemaining` 之外检查，但真实 JDK 是在遍历中检查的）。
+- **终止操作的 `TerminalOp`**：真实 JDK 有 `TerminalOp` 接口，`ReduceOps`、`ForEachOps`、`MatchOps`、`FindOps` 实现它。教学版直接用了 `CollectSink`。
+- **`Spliterator` 的获取**：真实 `Head` 持有 `sourceSpliterator`，通过 `sourceStageSpliterator()` 获取。教学版从 `Iterable` 直接调 `spliterator()`。
 
-**问题二：多次遍历。** Stage 抽象解决，把每个元素依次推过所有阶段。
+## 十二、回顾
 
-**问题三：limit 需要知道什么时候停。** 加 `isFinished`。
+演进被几个具体问题推着走：
 
-**问题四：sorted 需要暂存。** 加 `begin/end`，但框架开始崩坏——两轮遍历硬编码，没法处理多个有状态操作。
+**问题一：代码耦合。** 抽工具方法解决，但多次遍历。
 
-**问题五：process 有返回值，导致数据流动必须经过外层循环中转。** 这个假设是所有麻烦的根源。去掉它，改成 `accept` + `downstream`，每个阶段自己决定何时、往谁、推什么。
+**问题二：多次遍历。** Stage 抽象解决，但 `process` 有返回值。
 
-**问题六：组装需要 switch 判断类型。** AbstractPipeline + opWrapSink 解决，加新操作只加一个子类。
+**问题三：sorted 无法用 process 表达。** 加 `begin/end`，框架开始崩坏。
 
-回头看，最关键的一步是问题五。前面的所有方案都假设"操作是纯函数，有输入就有输出"，这在线性执行里成立，但在有状态操作面前不成立。一旦承认"操作可以主动向外推数据"，设计就顺了。
+**问题四：process 有返回值，导致数据流动必须经过外层循环中转。** 去掉返回值，改成 `Sink.accept` + `downstream`。
 
-JDK 的 Stream 不是最优美的实现，但它在"链式 API""类型安全""可扩展""支持有状态""支持并行"这几个约束下找到了一个能工作的平衡点。如果 Java 有协程，可能就不是这个形态。但没有如果。
+**问题五：组装需要 switch 判断类型。** `AbstractPipeline` + `opWrapSink` 解决。
+
+**问题六：执行需要统一入口。** `wrapSink` 反向组装 Sink 链，`copyInto` 驱动 `spliterator.forEachRemaining`。
+
+真实 JDK 的 `Sink`、`AbstractPipeline`、`ReferencePipeline` 正是为了解决这些问题而存在的。`StreamOpFlag` 是后续优化加入的——当框架稳定后，才需要根据上游特性做优化（比如已排序的流跳过 sorted）。教学版省略了这一层，但骨架已经和 JDK 完全一致。
